@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disponibilidad de servicios</title>
+<style>
+:root{--ink:#1b2430;--muted:#5f6b7a;--paper:#f6f7f9;--card:#fff;--rule:#d9dee5;--ok:#1f7a4d;--warn:#a96a00;--bad:#b3261e;--nodata:#6b7a90;--accent:#1d4ed8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 "IBM Plex Sans","Segoe UI",system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:28px 20px 48px}
+h1{font-size:24px;margin:0 0 4px;font-weight:600}
+.sub{color:var(--muted);font-size:13px;margin:0 0 20px}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:end;background:var(--card);border:1px solid var(--rule);padding:14px;border-radius:6px;margin-bottom:16px}
+label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+select,input,button{font:inherit;color:var(--ink);padding:7px 9px;border:1px solid var(--rule);border-radius:4px;background:#fff}
+button{background:var(--accent);color:#fff;border-color:var(--accent);cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sep{flex:1}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--rule);border-radius:6px}
+table{width:100%;border-collapse:collapse;min-width:820px}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-size:12px;font-weight:600;color:var(--muted);background:#fbfcfd}
+tr:last-child td{border-bottom:0}
+.num{font-variant-numeric:tabular-nums}
+.big{font-size:18px;font-weight:600}
+.small{font-size:12px;color:var(--muted)}
+.st{display:inline-flex;gap:7px;align-items:center;font-weight:600}
+.st i{width:9px;height:9px;border-radius:50%;background:var(--c)}
+.HEALTHY{--c:var(--ok);color:var(--ok)}.AT_RISK{--c:var(--warn);color:var(--warn)}
+.BREACHED{--c:var(--bad);color:var(--bad)}.INSUFFICIENT_DATA{--c:var(--nodata);color:var(--nodata)}
+.msg{padding:10px 14px;border-radius:4px;margin-bottom:12px;background:#fdecea;color:var(--bad);display:none}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Disponibilidad de servicios</h1>
+<p class="sub" id="status">Cargando…</p>
+<div class="msg" id="err" role="alert"></div>
+
+<div class="bar">
+  <label>Vista
+    <select id="mode"><option value="live">Estado actual</option><option value="hist">Histórico</option></select></label>
+  <label class="h" hidden>Período
+    <select id="period">
+      <option value="1h">Última hora</option><option value="6h">Últimas 6 horas</option>
+      <option value="24h">Últimas 24 horas</option><option value="today">Hoy</option>
+      <option value="7d">Últimos 7 días</option><option value="30d">Últimos 30 días</option>
+      <option value="custom">Personalizado</option>
+    </select></label>
+  <label id="cf" hidden>Desde <input type="datetime-local" id="from"></label>
+  <label id="ct" hidden>Hasta <input type="datetime-local" id="to"></label>
+  <label class="l">Actualizar
+    <select id="refresh"><option value="0">Manual</option><option value="30">Cada 30 s</option>
+    <option value="60">Cada 1 min</option><option value="300">Cada 5 min</option></select></label>
+  <button id="now" type="button">Actualizar ahora</button>
+</div>
+
+<div class="bar">
+  <label>Nombre <input type="search" id="q" placeholder="Buscar…"></label>
+  <label>Tipo de entidad <select id="entity"></select></label>
+  <label>Tipo de indicador <select id="blueprint"></select></label>
+  <label>Estado <select id="state"></select></label>
+</div>
+
+<div class="wrap"><table>
+<thead><tr><th>Nombre</th><th>Entidad</th><th>Indicador</th><th>Disponibilidad</th><th>Error budget</th><th>Estado</th><th>Período evaluado</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const KEY = "slo-dash-v2";
+const S = Object.assign({mode:"live",period:"24h",refresh:60,q:"",entity:"",blueprint:"",state:"",from:"",to:""},
+  (()=>{try{return JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){return {}}})());
+let A = {names:{},entity:{},blueprint:{},state:{}}, DATA = [], loading = false, left = 0, lastOk = 0;
+const save = () => { try{localStorage.setItem(KEY, JSON.stringify(S))}catch(e){} };
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const al = (g,k) => (A[g]||{})[k] || k;
+const pct = v => typeof v === "number" ? (v*100).toLocaleString("es-PE",{minimumFractionDigits:2,maximumFractionDigits:2})+" %" : "—";
+const fmt = ms => ms ? new Date(ms).toLocaleString("es-PE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}) : "";
+
+function range(){
+  if (S.mode !== "hist") return {};
+  const now = Date.now(), H = 3600000, D = 24*H;
+  const rel = {"1h":H,"6h":6*H,"24h":D,"7d":7*D,"30d":30*D};
+  if (rel[S.period]) return {from:now-rel[S.period], to:now};
+  if (S.period === "today"){ const d = new Date(); d.setHours(0,0,0,0); return {from:d.getTime(), to:now}; }
+  if (S.period === "custom"){ const f = Date.parse(S.from), t = Date.parse(S.to); if(!isNaN(f)&&!isNaN(t)&&f<t) return {from:f,to:t}; }
+  return {};
+}
+
+async function load(){
+  if (loading) return; loading = true; $("#status").textContent = "Actualizando…";
+  try{
+    const r = range(), p = new URLSearchParams();
+    if (r.from) { p.set("from", r.from); p.set("to", r.to); }
+    const res = await fetch("/api/slos?"+p), j = await res.json();
+    if (!res.ok) throw new Error(j.error || res.status);
+    DATA = j.items; lastOk = j.generatedAt; $("#err").style.display = "none";
+    fillSelects(); render();
+  }catch(e){ $("#err").textContent = "No se pudo actualizar: "+e.message; $("#err").style.display = "block"; }
+  finally{ loading = false; left = S.refresh; tick(true); }
+}
+
+function fillOpts(id, values, group, all){
+  const el = $(id), cur = S[id.slice(1)];
+  el.innerHTML = `<option value="">${all}</option>` + [...new Set(values.filter(Boolean))].sort()
+    .map(v => `<option value="${esc(v)}">${esc(al(group,v))}</option>`).join("");
+  el.value = cur;
+}
+function fillSelects(){
+  fillOpts("#entity", DATA.map(d=>d.entityType), "entity", "Todos");
+  fillOpts("#blueprint", DATA.map(d=>d.blueprint), "blueprint", "Todos");
+  fillOpts("#state", DATA.map(d=>d.state), "state", "Todos");
+}
+
+const order = {BREACHED:0, AT_RISK:1, INSUFFICIENT_DATA:2, HEALTHY:3};
+function render(){
+  const q = S.q.toLowerCase();
+  const list = DATA.filter(d =>
+    (!q || (d.name+" "+al("names",d.name)).toLowerCase().includes(q)) &&
+    (!S.entity || d.entityType===S.entity) && (!S.blueprint || d.blueprint===S.blueprint) &&
+    (!S.state || d.state===S.state))
+    .sort((a,b) => (order[a.state]??9)-(order[b.state]??9) || a.name.localeCompare(b.name));
+  $("#rows").innerHTML = list.length ? list.map(d => {
+    if (d.error) return `<tr><td>${esc(al("names",d.name))}</td><td colspan="6" class="small">Error al consultar: ${esc(d.error)}</td></tr>`;
+    const nodata = d.state === "INSUFFICIENT_DATA";
+    return `<tr>
+      <td>${esc(al("names",d.name))}${al("names",d.name)!==d.name?`<div class="small">${esc(d.name)}</div>`:""}</td>
+      <td>${esc(al("entity",d.entityType))}</td><td>${esc(al("blueprint",d.blueprint))}</td>
+      <td class="num"><div class="big">${nodata?"—":pct(d.sli)}</div><div class="small">Objetivo ${pct(d.target)}</div></td>
+      <td class="num">${nodata?"—":esc(d.budgetLeft)+" / "+esc(d.budgetTotal)}</td>
+      <td><span class="st ${esc(d.state)}"><i></i>${esc(al("state",d.state))}</span></td>
+      <td class="small num">${fmt(d.from_)} – ${fmt(d.to)}</td></tr>`;
+  }).join("") : `<tr><td colspan="7" class="empty">Ningún SLO coincide con los filtros.</td></tr>`;
+}
+
+function tick(force){
+  const el = $("#status"), h = S.mode === "hist";
+  const t = lastOk ? (h ? "Consultado a las " : "Último estado a las ")+new Date(lastOk).toLocaleTimeString("es-PE") : "";
+  el.textContent = t + (!h && S.refresh && lastOk ? ` · próxima actualización en ${Math.max(left,0)} s` : "");
+}
+setInterval(() => {
+  if (S.mode === "live" && S.refresh && !document.hidden && !loading) { left--; if (left <= 0) load(); else tick(); }
+}, 1000);
+document.addEventListener("visibilitychange", () => { if (S.mode === "live" && !document.hidden && S.refresh && Date.now()-lastOk > S.refresh*1000) load(); });
+
+function bind(id, onChange){
+  const el = $(id); el.value = S[id.slice(1)];
+  el.addEventListener(el.tagName==="INPUT"&&el.type==="search"?"input":"change", () => { S[id.slice(1)] = el.value; save(); onChange(); });
+}
+function showCustom(){
+  const h = S.mode === "hist";
+  document.querySelectorAll(".h").forEach(e => e.hidden = !h);
+  document.querySelectorAll(".l").forEach(e => e.hidden = h);
+  $("#cf").hidden = $("#ct").hidden = !(h && S.period === "custom");
+  $("#now").textContent = h ? "Consultar" : "Actualizar ahora";
+}
+bind("#mode", () => { showCustom(); load(); });
+bind("#period", () => { showCustom(); load(); });
+bind("#from", load); bind("#to", load);
+bind("#refresh", () => { S.refresh = +S.refresh; left = S.refresh; tick(); });
+["#q","#entity","#blueprint","#state"].forEach(i => bind(i, render));
+$("#now").onclick = load;
+S.refresh = +S.refresh; $("#refresh").value = S.refresh; if (!$("#period").value) S.period = "24h", $("#period").value = "24h"; showCustom();
+
+fetch("/api/ui-config").then(r => r.json()).then(j => { A = j.aliases || A; }).finally(load);
+</script>
+</body>
+</html>

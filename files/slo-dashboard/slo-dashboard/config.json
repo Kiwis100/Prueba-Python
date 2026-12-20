@@ -1,0 +1,29 @@
+{
+  "port": 8080,
+  "report_cache_seconds": 25,
+  "config_cache_seconds": 300,
+  "include_names": [],
+  "exclude_names": ["Demo SLO"],
+  "aliases": {
+    "names": {
+      "A1_Uptime_Plataforma_digital": "Uptime Plataforma Digital"
+    },
+    "entity": {
+      "website": "Sitio web",
+      "application": "Aplicación",
+      "infrastructure": "Infraestructura"
+    },
+    "blueprint": {
+      "availability": "Disponibilidad",
+      "latency": "Latencia",
+      "saturation": "Saturación",
+      "custom": "Personalizado"
+    },
+    "state": {
+      "HEALTHY": "Saludable",
+      "AT_RISK": "En riesgo",
+      "BREACHED": "Incumplido",
+      "INSUFFICIENT_DATA": "Sin datos suficientes"
+    }
+  }
+}

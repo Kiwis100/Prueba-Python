@@ -1,0 +1,5 @@
+.env
+__pycache__/
+*.pyc
+*.csv
+config_ejemplo.json
